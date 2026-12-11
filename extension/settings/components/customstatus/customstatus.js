@@ -622,6 +622,7 @@ const CustomStatusController = {
     CustomStatusForm.syncFromForm();
     CustomStatusPreview.render();
     CustomStatusProfilesRow.render();
+    CustomStatusProfilesRow.setNameInput("");
     CustomStatusProfilesRow.elements.newNameInput?.focus();
   },
 
