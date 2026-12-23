@@ -104,13 +104,6 @@ const init = async () => {
 
   await i18n.load("extension").catch(() => {});
 
-  // Initial Setup
-  const setup = await browser.storage.local.get("initialSetupDone");
-  if (!setup.initialSetupDone) {
-    removeLoadingOverlay();
-    await showInitialSetupDialog(1);
-  }
-
   // Host Permission Check
   const hasPermission = await browser.permissions.contains({
     origins: ["*://*/*"],
@@ -124,16 +117,6 @@ const init = async () => {
     const { appearanceSettings = {} } = await browser.storage.local.get("appearanceSettings");
     if (appearanceSettings.theme) document.body.setAttribute("data-theme", appearanceSettings.theme);
   } catch {}
-
-  const url = new URL(window.location.href);
-  const hasSetup = url.searchParams.get("setup") === "1";
-
-  if (hasSetup) {
-    await showAlert(i18n.t("library.setup.header"), i18n.t("library.setup.body"), "tip");
-    url.searchParams.delete("setup");
-    window.location.replace(url.toString());
-    await browser.storage.local.set({ storeServiceSetup: true });
-  }
 
   const perm = await checkUserScriptsPermission();
   if (!perm) return;

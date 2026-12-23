@@ -484,50 +484,30 @@ svg:not(.flatpickr-calendar svg):not(.IroHandle) {
   background: var(--accent-color-bright);
 }
 
-.setup-mode-container {
-  gap: 10px;
-  display: flex;
-  justify-content: center;
-}
-
-.setup-dialog .setup-link-container {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  border-radius: var(--radius-default);
-  padding: 6px;
-  background: var(--foreground-color-100);
-  margin: 6px 0;
-}
-
-.setup-list-message .setup-link,
-.setup-dialog .setup-link,
-.setup-dialog .setup-link-github {
+.setup-link {
   display: inline-block;
-  color: var(--link-color);
+  color: var(--text-color-primary);
   text-decoration: none;
-  font-weight: bold;
+  font-weight: 600;
   width: 100%;
-  font-size: 0.8rem;
+  font-size: var(--font-sm);
+  text-align: center;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--foreground-color-300);
+  border: 1px solid var(--border-color);
 }
 
-.setup-dialog .setup-link-github {
-  margin-top: 6px;
-}
-
-.setup-list-message .setup-link:hover,
-.setup-dialog .setup-link:hover,
-.setup-dialog .setup-link-github:hover {
+.setup-link:hover {
   color: var(--link-color-bright);
+  background: var(--foreground-color-200);
+  border-color: var(--border-color-bright);
 }
 
 .setup-dialog .setup-note {
   font-size: 10px;
   color: var(--text-color-muted) !important;
   margin-bottom: 22px;
-}
-
-.setup-dialog .setup-note-link {
-  margin-bottom: 10px;
 }
 
 html.setup-dialog-open .search-controls,
@@ -554,6 +534,7 @@ html.setup-dialog-open #mainFooterButtons {
   position: relative;
   display: inline-block;
   padding: 0 12px;
+  margin: 0 4px;
   border-width: 0 2px;
   font-size: 0.6rem;
 }

@@ -44,11 +44,7 @@ function createMv3PermissionAlert(config) {
 
   // Title
   const title = document.createElement("h2");
-  title.textContent = `⚠️ ${i18n.t("userscript.apiWarn.title")} ⚠️`;
-
-  // Intro
-  const intro = document.createElement("p");
-  intro.append(...parseTemplate(i18n.t("userscript.apiWarn.intro"), { bold_api: i18n.t("userscript.apiWarn.introApi") }));
+  title.textContent = `${i18n.t("userscript.apiWarn.title")}`;
 
   // Why section
   const whyTitle = document.createElement("h4");
@@ -97,7 +93,7 @@ function createMv3PermissionAlert(config) {
   fixText.append(fixStep1, fixStep2, fixStep3, ...(config.type === "firefox" ? [fixStep3_moz] : []), fixStep4, fixStep5);
   fixWrap.append(fixText, fixImage);
 
-  box.append(title, intro, document.createElement("br"), whyTitle, whyText, document.createElement("br"), fixTitle, fixWrap);
+  box.append(title, document.createElement("br"), whyTitle, whyText, document.createElement("br"), fixTitle, fixWrap);
   wrapper.appendChild(box);
   return wrapper;
 }
@@ -114,8 +110,30 @@ function createCode(text) {
   return code;
 }
 
-async function checkUserScriptsPermission() {
-  const BROWSER_CONFIG = {
+async function hasUserScriptsPermission() {
+  const manifest = browser.runtime.getManifest();
+  if (manifest.manifest_version !== 3) return false;
+
+  try {
+    await browser.userScripts.register([
+      {
+        id: "wp_permission_probe",
+        matches: ["<all_urls>"],
+        js: [{ code: "" }],
+        world: browser.userScripts.ExecutionWorld.MAIN,
+      },
+    ]);
+    try {
+      await browser.userScripts.unregister({ ids: ["wp_permission_probe"] });
+    } catch {}
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getUserScriptsPermissionConfig() {
+  const configs = {
     chrome: {
       type: "chrome",
       extensionPage: "chrome://extensions/",
@@ -131,29 +149,17 @@ async function checkUserScriptsPermission() {
       showPermissionAndDataStep: true,
     },
   };
+  const browserType = detectBrowser();
+  return configs[browserType] ?? configs.chrome;
+}
 
+async function checkUserScriptsPermission() {
   const manifest = browser.runtime.getManifest();
   if (manifest.manifest_version !== 3) return false;
 
-  let userScriptsAvailable = false;
-  try {
-    await browser.userScripts.register([
-      {
-        id: "wp_permission_probe",
-        matches: ["<all_urls>"],
-        js: [{ code: "" }],
-        world: browser.userScripts.ExecutionWorld.MAIN,
-      },
-    ]);
-    userScriptsAvailable = true;
-    try {
-      await browser.userScripts.unregister({ ids: ["wp_permission_probe"] });
-    } catch {}
-  } catch {}
-
+  const userScriptsAvailable = await hasUserScriptsPermission();
   if (!userScriptsAvailable) {
-    const browserType = detectBrowser();
-    const config = BROWSER_CONFIG[browserType] ?? BROWSER_CONFIG.chrome;
+    const config = getUserScriptsPermissionConfig();
     if (document.getElementById("mv3Alert")) return false;
     document.body.appendChild(createMv3PermissionAlert(config));
     return false;

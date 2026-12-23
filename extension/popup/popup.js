@@ -585,24 +585,35 @@ domLoadedListener = async () => {
     if (params.get("fullpage")) document.documentElement.classList.add("fullPage");
 
     // Get Connection Mode
-    const { webOnlyMode: storedWebMode } = await browser.storage.local.get("webOnlyMode");
-    const currentConnectionMode = storedWebMode === true ? "web-only" : "default";
-    document.body.dataset.connectionMode = currentConnectionMode;
+    let { webOnlyMode: storedWebMode } = await browser.storage.local.get("webOnlyMode");
 
     // Initial Setup
     const setup = await browser.storage.local.get("initialSetupDone");
-    if (!setup.initialSetupDone || storedWebMode == null) {
-      await showInitialSetupDialog(0, setup.initialSetupDone, loadingOverlay);
+    // Installations that predate webOnlyMode must not be sent through onboarding again.
+    if (setup.initialSetupDone && storedWebMode == null) {
+      storedWebMode = false;
+      await browser.storage.local.set({ webOnlyMode: false });
+      await browser.storage.local.remove("onboardingDraft");
     }
+
+    // Motion Preference Check
+    await initMotionPreference();
+
+    let onboardingJustCompleted = false;
+    if (!setup.initialSetupDone) {
+      onboardingJustCompleted = await showOnboarding({ loadingOverlay });
+      const { webOnlyMode: activeWebMode } = await browser.storage.local.get("webOnlyMode");
+      storedWebMode = activeWebMode;
+    }
+
+    const currentConnectionMode = storedWebMode === true ? "web-only" : "default";
+    document.body.dataset.connectionMode = currentConnectionMode;
 
     // Host Permission Check
     const hasPermission = await browser.permissions.contains({
       origins: ["*://*/*"],
     });
     if (!hasPermission) await showHostPermissionDialog(null, loadingOverlay);
-
-    // Motion Preference Check
-    await initMotionPreference();
 
     // rpc pause toggle
     setupPauseRPCToggle();
@@ -685,7 +696,7 @@ domLoadedListener = async () => {
     await buildParserTagCache();
 
     // Initial Tutorial
-    if (renderStatus) {
+    if (renderStatus && !onboardingJustCompleted) {
       const tutorial = await browser.storage.local.get("initialTutorialDone");
       if (!tutorial.initialTutorialDone) {
         await showInitialTutorial(currentConnectionMode);

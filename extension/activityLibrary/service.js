@@ -926,23 +926,6 @@ class GitHubStoreService {
     this._pendingSaveETags = null;
     _idbInstance = null;
   }
-  async firstTimeSetup() {
-    const { storeServiceSetup } = await browser.storage.local.get("storeServiceSetup");
-    if (!storeServiceSetup) {
-      try {
-        const url = browser.runtime.getURL(`activityLibrary/library.html?setup=1`);
-        const [existing] = await browser.tabs.query({ url });
-        if (existing) {
-          await browser.tabs.update(existing.id, { active: true });
-          await browser.windows.update(existing.windowId, { focused: true }).catch(() => {});
-        } else {
-          await browser.tabs.create({ url });
-        }
-      } catch (err) {
-        logError("[GitHubStore]: Open store failed:", err);
-      }
-    }
-  }
 }
 
 const storeService = new GitHubStoreService();

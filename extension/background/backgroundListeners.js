@@ -2159,6 +2159,10 @@ const setupListeners = () => {
         state.historyRecordingEnabled = change.newValue !== false;
       }
 
+      if (key === "webOnlyMode") {
+        state.webOnlyMode = change.newValue === true;
+      }
+
       // Update the priority order and re-evaluate the active tab quickly so a priority site takes over
       if (key === "activityPriority") {
         state.activityPriority = Array.isArray(change.newValue) ? change.newValue.filter((id) => typeof id === "string") : [];

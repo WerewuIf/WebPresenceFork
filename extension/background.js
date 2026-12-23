@@ -1338,6 +1338,17 @@ openedTabSetup();
 const init = async () => {
   logInfo("[background:init]: Extension initializing");
 
+  const setup = await browser.storage.local.get("initialSetupDone");
+  if (!setup.initialSetupDone) {
+    try {
+      const url = browser.runtime.getURL("popup/popup.html?fullpage=1");
+      const existing = await browser.tabs.query({ url });
+      if (!existing.length) await browser.tabs.create({ url });
+    } catch (err) {
+      logError("[background:init]: Failed to open onboarding tab:", err);
+    }
+  }
+
   const storageData = await browser.storage.local.get(["serverPort", "webOnlyMode", "discordWebPort", "activityPriority", "rpcPaused", "historyRecordingEnabled"]);
   if (storageData.serverPort !== undefined) state.serverPort = storageData.serverPort;
   if (storageData.webOnlyMode !== undefined) state.webOnlyMode = storageData.webOnlyMode;
@@ -1365,7 +1376,6 @@ const init = async () => {
   await scriptManager.registerAllScripts();
 
   logInfo("[background:init]: Scripts registered, setting up store");
-  await storeService.firstTimeSetup();
   await storeService.setupUpdateAlarm();
   await storeService.checkRepoUpdates();
   await teSetupTranslationLocalesAlarm();
