@@ -15,6 +15,37 @@ const LASTFM_SCROBBLE_MODE = "listen";
 const LASTFM_NOT_FOUND_CODE = 6;
 // Token not yet approved by the user; auth dialog keeps polling.
 const LASTFM_NOT_AUTHORIZED_CODE = 14;
+// Stored session key is invalid or revoked on Last.fm.
+const LASTFM_INVALID_SESSION_CODE = 9;
+// Abandon a pending auth token after this long if the user never approves
+// on Last.fm (cancels, closes the tab, or walks away).
+const LASTFM_AUTH_TIMEOUT_MS = 5 * 60 * 1000;
+// Track the Last.fm approval tab opened during the auth flow. The pending token
+// is dropped only if the user closes that tab or explicitly cancels (Last.fm
+// redirects to /api/None). Approval redirects the tab away from /api/auth/ too,
+// so we must not cancel on every navigation - only on close or cancel page.
+let lastfmAuthTabId = null;
+
+function lastfmAuthTabCancel() {
+  lastfmAuthTabId = null;
+  if (lastfmPendingToken) {
+    lastfmPendingToken = null;
+    lastfmPendingTokenStartedAt = 0;
+    logInfo("[lastfm]: Auth tab closed or cancelled - pending token cancelled");
+  }
+}
+
+browser.tabs.onRemoved.addListener((tabId) => {
+  if (tabId === lastfmAuthTabId) lastfmAuthTabCancel();
+});
+
+browser.tabs.onUpdated.addListener((tabId, _changeInfo, tab) => {
+  if (tabId !== lastfmAuthTabId) return;
+  if (!tab || !tab.url) return;
+  // Last.fm sends an explicit cancel to /api/None; approval goes to a success page.
+  if (tab.url.includes("/api/None")) lastfmAuthTabCancel();
+});
+
 const LASTFM_QUIET_METHODS = new Set(["track.getcorrection"]);
 
 class LastfmError extends Error {
@@ -233,14 +264,17 @@ async function lastfmRequest(url, method) {
 
 // Calls a last.fm method; returns parsed "format=json" payload, throws LastfmError on transport
 // or API errors. httpMethod defaults to "GET"; "POST" sends params in the body.
-async function lastfmCallMethod(method, apiKey, params = {}, apiSecret, httpMethod = "GET") {
-  const cacheKey = JSON.stringify({ method, params, httpMethod });
-  const hit = lastfmCache.get(cacheKey);
-  if (hit && hit.expires > Date.now()) return hit.data;
-  if (hit) lastfmCache.delete(cacheKey);
+async function lastfmCallMethod(method, apiKey, params = {}, apiSecret, httpMethod = "GET", bypassCache = false) {
+  let cacheKey;
+  if (!bypassCache) {
+    cacheKey = JSON.stringify({ method, params, httpMethod });
+    const hit = lastfmCache.get(cacheKey);
+    if (hit && hit.expires > Date.now()) return hit.data;
+    if (hit) lastfmCache.delete(cacheKey);
 
-  const running = lastfmPending.get(cacheKey);
-  if (running) return running;
+    const running = lastfmPending.get(cacheKey);
+    if (running) return running;
+  }
 
   const promise = (async () => {
     const allParams = {
@@ -289,26 +323,46 @@ async function lastfmCallMethod(method, apiKey, params = {}, apiSecret, httpMeth
     }
 
     lastfmEvictIfNeeded();
-    lastfmCache.set(cacheKey, { data, expires: Date.now() + LASTFM_CACHE_TTL_MS });
+    if (!bypassCache) {
+      lastfmCache.set(cacheKey, { data, expires: Date.now() + LASTFM_CACHE_TTL_MS });
+    }
     return data;
   })();
 
-  lastfmPending.set(cacheKey, promise);
+  if (!bypassCache) {
+    lastfmPending.set(cacheKey, promise);
+  }
   try {
     return await promise;
   } finally {
-    lastfmPending.delete(cacheKey);
+    if (!bypassCache) {
+      lastfmPending.delete(cacheKey);
+    }
   }
 }
 
 // Get an auth token for the web auth flow.
+// auth.getToken returns a fresh single-use token each call; it must not be cached,
+// otherwise re-authorizing after an expired token returns the same expired token.
 async function lastfmGetAuthToken(apiKey) {
-  return lastfmCallMethod("auth.getToken", apiKey);
+  return lastfmCallMethod("auth.getToken", apiKey, {}, undefined, "GET", true);
 }
 
 // Exchange an auth token for a session key (signs with apiSecret).
 async function lastfmGetSession(apiKey, apiSecret, token) {
   return lastfmCallMethod("auth.getSession", apiKey, { token }, apiSecret);
+}
+
+// Test whether Last.fm API is reachable with the configured credentials.
+// auth.getToken needs no session key, so it cannot fail with "invalid session"
+// like user.getRecentTracks can. Used only as a lightweight reachability check.
+async function lastfmCheckSession(apiKey, apiSecret, sessionKey) {
+  try {
+    await lastfmCallMethod("auth.getToken", apiKey, {}, undefined, "GET", true);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Correct a track/artist name to its canonical form; returns { artist, track } or originals.
@@ -421,6 +475,7 @@ async function lastfmScrobbleTrack({ title, artist, source, date, mode }) {
 // SESSION KEY AUTH FLOW
 // Single-user: one pending token at a time.
 let lastfmPendingToken = null;
+let lastfmPendingTokenStartedAt = 0;
 
 // Step 1: request a token and open the last.fm approval page.
 async function handleLastFmAuthStart() {
@@ -435,8 +490,10 @@ async function handleLastFmAuthStart() {
     if (!token) return { ok: false, error: "Failed to obtain Last.fm auth token" };
 
     lastfmPendingToken = token;
+    lastfmPendingTokenStartedAt = Date.now();
     const authUrl = `https://www.last.fm/api/auth/?api_key=${encodeURIComponent(apiKey)}&token=${encodeURIComponent(token)}`;
-    browser.tabs.create({ url: authUrl }).catch(() => {});
+    const tab = await browser.tabs.create({ url: authUrl }).catch(() => null);
+    lastfmAuthTabId = tab ? tab.id : null;
     return { ok: true, authUrl };
   } catch (err) {
     lastfmPendingToken = null;
@@ -446,33 +503,79 @@ async function handleLastFmAuthStart() {
 }
 
 // Step 2: polled until the user approves the token.
-// Error 14 keeps polling; anything else stops.
+// Error 14 keeps polling; anything else stops. A stale pending token is abandoned
+// after LASTFM_AUTH_TIMEOUT_MS so a cancelled/closed Last.fm tab cannot leave the
+// flow stuck in "waiting" forever.
 async function handleLastFmAuthPoll() {
   if (!lastfmPendingToken) return { ok: false, pending: false, error: "No pending Last.fm auth token" };
+  // Abandon a stale pending token: user cancelled on Last.fm, closed the tab, or
+  // never approved. Last.fm keeps returning code 14 (not approved) indefinitely.
+  if (Date.now() - lastfmPendingTokenStartedAt > LASTFM_AUTH_TIMEOUT_MS) {
+    lastfmPendingToken = null;
+    lastfmPendingTokenStartedAt = 0;
+    logError("[lastfm]: Auth poll timed out - pending token abandoned");
+    return { ok: false, pending: false, error: "Last.fm authorization timed out" };
+  }
   try {
     const data = await lastfmGetSession(state.lastFm.apiKey, state.lastFm.apiSecret, lastfmPendingToken);
     const sessionKey = lastfmCleanName(data?.session?.key);
     if (!sessionKey) {
       lastfmPendingToken = null;
+      lastfmPendingTokenStartedAt = 0;
       return { ok: false, pending: false, error: "No session key returned" };
     }
     lastfmPendingToken = null;
+    lastfmPendingTokenStartedAt = 0;
     state.lastFm.sessionKey = sessionKey;
     await browser.storage.local.set({ lastFmSessionKey: sessionKey });
     return { ok: true };
   } catch (err) {
     if (err instanceof LastfmError && err.code === LASTFM_NOT_AUTHORIZED_CODE) {
+      // Not yet approved. Keep polling while the auth tab is still open; a
+      // closed tab or explicit cancel page ends the flow.
+      if (!(await lastfmAuthTabStillValid())) {
+        lastfmPendingToken = null;
+        lastfmPendingTokenStartedAt = 0;
+        return { ok: false, pending: false, error: "Last.fm auth tab closed or cancelled" };
+      }
       return { ok: false, pending: true };
     }
     // The token is single-use and can only be tried with the same key set: stop polling on error.
     lastfmPendingToken = null;
+    lastfmPendingTokenStartedAt = 0;
     logError("[lastfm]: Auth poll error:", err);
     return { ok: false, pending: false, error: err?.message ?? String(err) };
+  }
+}
+
+// Returns true while the tracked Last.fm auth tab is still open. An explicit
+// cancel page (/api/None) is handled separately by tabs.onUpdated above.
+async function lastfmAuthTabStillValid() {
+  if (!lastfmAuthTabId) return false;
+  try {
+    const tab = await browser.tabs.get(lastfmAuthTabId);
+    return Boolean(tab);
+  } catch {
+    return false;
   }
 }
 
 // Dialog closed or cancel: drop the pending token.
 function handleLastFmAuthCancel() {
   lastfmPendingToken = null;
+  lastfmPendingTokenStartedAt = 0;
+  lastfmAuthTabId = null;
   return { ok: true };
+}
+
+// Validate the stored Last.fm session key (used by the settings page on open).
+// auth.getToken only checks API reachability; it cannot invalidate a session key.
+// A transient failure must not clear the stored key.
+async function handleLastFmCheckSession() {
+  await loadLastFmState();
+  const { apiKey, apiSecret } = state.lastFm;
+  const sessionKey = lastfmCleanName(state.lastFm.sessionKey);
+  if (!apiKey || !apiSecret || !sessionKey) return { ok: false, valid: null, error: "missing keys or session" };
+  const valid = await lastfmCheckSession(apiKey, apiSecret, sessionKey);
+  return { ok: true, valid: valid === true };
 }

@@ -22,6 +22,8 @@ const LastFmState = {
   searchQuery: "",
   saveTimer: null,
   dragRow: null,
+  sessionChecked: false,
+  sessionExpired: false,
 };
 
 // STORAGE
@@ -121,7 +123,9 @@ const [LF_D_K1, LF_D_K2] = (() => {
 
 // STATUS ROW
 const LastFmStatus = {
-  render() {
+  async render() {
+    await ensureSessionChecked();
+
     const row = document.getElementById("lfStatusRow");
     if (!row) return;
 
@@ -132,6 +136,11 @@ const LastFmStatus = {
     const effectiveKey = LastFmState.apiKey || LF_D_K1;
     const effectiveSecret = LastFmState.apiSecret || LF_D_K2;
     const hasCredentials = !!effectiveKey && !!effectiveSecret;
+    if (LastFmState.sessionExpired) {
+      dot.classList.remove("lf-status-ok");
+      text.textContent = i18n.t("settings.lastfm.status.sessionExpired");
+      return;
+    }
     if (hasCredentials && LastFmState.sessionKey) {
       dot.classList.add("lf-status-ok");
       text.textContent = i18n.t("settings.lastfm.status.ready");
@@ -369,7 +378,30 @@ function lfStopAuthPoll() {
   lfAuthWaiting = false;
 }
 
+// Validate the stored Last.fm session key once per page/dialog open and cache the
+// result in LastFmState. Clears the key when it is invalid/revoked.
+async function ensureSessionChecked() {
+  if (LastFmState.sessionChecked) return;
+  LastFmState.sessionChecked = true;
+  if (!LastFmState.sessionKey) return;
+  const check = await sendAction("lastfm_checkSession");
+  if (check?.ok && check.valid === false) {
+    LastFmState.sessionExpired = true;
+    LastFmState.sessionKey = "";
+    try {
+      await browser.storage.local.set({ lastFmSessionKey: "" });
+    } catch {
+      // Best effort; status will still show expired.
+    }
+  }
+}
+
 function lfRenderSessionStatus(statusEl, textEl) {
+  if (LastFmState.sessionExpired) {
+    if (statusEl) statusEl.className = "lf-status-dot";
+    if (textEl) textEl.textContent = i18n.t("settings.lastfm.session.expired");
+    return;
+  }
   const authorized = !!LastFmState.sessionKey;
   if (statusEl) statusEl.className = authorized ? "lf-status-dot lf-status-ok" : "lf-status-dot";
   if (textEl) textEl.textContent = i18n.t(authorized ? "settings.lastfm.session.authorized" : "settings.lastfm.session.notAuthorized");
@@ -404,8 +436,9 @@ function lfCreateCreateAccountHint() {
   return hint;
 }
 
-function openLastFmSettingsDialog() {
+async function openLastFmSettingsDialog() {
   lfStopAuthPoll();
+  await ensureSessionChecked();
 
   const body = document.createElement("div");
   body.className = "lf-dialog-body";
@@ -476,6 +509,9 @@ function openLastFmSettingsDialog() {
 
     const response = await sendAction("lastfm_authStart");
     if (!response?.ok) {
+      sessionTextEl.textContent = i18n.t("settings.lastfm.session.notAuthorized");
+      sessionStatusEl.className = "lf-status-dot";
+      LastFmStatus.render();
       await showAlert(i18n.t("settings.lastfm.auth.error"), response?.error ?? "", "warn");
       return;
     }
@@ -511,11 +547,17 @@ function openLastFmSettingsDialog() {
         } else {
           lfStopAuthPoll();
           authButton.textContent = i18n.t("settings.lastfm.sessionBtn");
+          sessionTextEl.textContent = i18n.t("settings.lastfm.session.notAuthorized");
+          sessionStatusEl.className = "lf-status-dot";
+          LastFmStatus.render();
           await showAlert(i18n.t("settings.lastfm.auth.error"), poll.error ?? "", "warn");
         }
       } catch (err) {
         lfStopAuthPoll();
         logError("[LastFmDialog]: Session key poll failed:", err);
+        sessionTextEl.textContent = i18n.t("settings.lastfm.session.notAuthorized");
+        sessionStatusEl.className = "lf-status-dot";
+        LastFmStatus.render();
         await showAlert(i18n.t("settings.lastfm.auth.error"), err?.message ?? "", "warn");
       }
     }, LF_AUTH_POLL_INTERVAL_MS);
@@ -554,12 +596,12 @@ async function initLastFm() {
   const toggleInput = document.getElementById("lfEnabledInput");
   if (toggleInput) {
     toggleInput.checked = LastFmState.enabled;
-    toggleInput.addEventListener("change", () => {
+    toggleInput.addEventListener("change", async () => {
       LastFmState.enabled = toggleInput.checked;
       LastFmStorage.setEnabled(LastFmState.enabled);
 
       if (!LastFmState.sessionKey) {
-        const modal = openLastFmSettingsDialog();
+        const modal = await openLastFmSettingsDialog();
         const authButton = modal.querySelector(".lf-session-row .btn");
         if (authButton) {
           authButton.classList.add("highlight-auth-button");
@@ -569,7 +611,7 @@ async function initLastFm() {
     });
   }
 
-  LastFmStatus.render();
+  await LastFmStatus.render();
 
   const settingsButton = document.getElementById("lfSettingsBtn");
   const settingsIcon = document.getElementById("lfSettingsIcon");

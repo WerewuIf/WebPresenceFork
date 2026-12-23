@@ -1939,6 +1939,9 @@ const setupListeners = () => {
           case "lastfm_authCancel":
             result = handleLastFmAuthCancel();
             break;
+          case "lastfm_checkSession":
+            result = await handleLastFmCheckSession();
+            break;
           case "debug_log": {
             if (typeof debugLog === "function") {
               const { level = "info", source = "unknown", args = [], tabId, tabUrl, hostname, parserId } = req;
